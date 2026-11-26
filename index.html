@@ -136,7 +136,7 @@
 
     <!-- HUD（上部UI） -->
     <div id="ui-layer" class="absolute top-0 left-0 w-full p-3 md:p-6 flex flex-col items-center pointer-events-none z-10">
-        <!-- 左上：ベストスコア（スマホでも下のバッジと重ならないよう左上に独立配置） -->
+        <!-- 左上：ベストスコア -->
         <div class="absolute left-3 top-3 md:left-6 md:top-6 text-left bg-slate-950/65 px-2.5 py-1 md:px-3.5 md:py-1.5 rounded-xl border border-cyan-500/30 backdrop-blur-sm">
             <p class="text-[8px] md:text-[9px] uppercase text-cyan-300/85 tracking-widest font-bold">Global Best</p>
             <p id="best-display" class="text-base md:text-2xl font-black text-white leading-tight">0</p>
@@ -625,6 +625,7 @@
     thrusterR.position.set(0.42, 0, -1.25);
     shipBodyGroup.add(thrusterL, thrusterR);
 
+    // 無敵シールド（非発動時は visible = false で描画パイプラインから完全除外）
     const shieldGeo = new THREE.TorusGeometry(1.55, 0.08, 12, 36);
     shieldGeo.rotateX(Math.PI / 2);
     const shieldMat = new THREE.MeshBasicMaterial({
@@ -633,9 +634,12 @@
         opacity: 0.0
     });
     const shieldMesh = new THREE.Mesh(shieldGeo, shieldMat);
+    shieldMesh.visible = false;
     playerGroup.add(shieldMesh);
 
+    // ブレーキ用三連シールド（非発動時は visible = false）
     const brakeShieldGroup = new THREE.Group();
+    brakeShieldGroup.visible = false;
     playerGroup.add(brakeShieldGroup);
 
     const brakeRings = [];
@@ -663,7 +667,9 @@
     playerGroup.position.y = 0.8;
     scene.add(playerGroup);
 
+    // ネオントレイル（エンジンノズル後方から発生させる）
     const SHIP_TRAIL_SEGMENTS = 24;
+    const SHIP_NOZZLE_OFFSET = 1.3; // 機体中心からスラスター後端までの距離
     const shipTrailHistory = [];
     const shipTrailPositions = new Float32Array(SHIP_TRAIL_SEGMENTS * 2 * 3);
     const shipTrailGeo = new THREE.BufferGeometry();
@@ -680,10 +686,22 @@
     shipTrailMesh.frustumCulled = false;
     scene.add(shipTrailMesh);
 
-    function resetShipTrail(x, y, z) {
+    // 進行方向(接線)と逆向きにオフセットしたスラスター後端座標を計算
+    function getShipNozzleWorldPos(x, y, z, angle) {
+        const tx = -Math.sin(angle);
+        const tz = Math.cos(angle);
+        return new THREE.Vector3(
+            x - tx * SHIP_NOZZLE_OFFSET,
+            y,
+            z - tz * SHIP_NOZZLE_OFFSET
+        );
+    }
+
+    function resetShipTrail(x, y, z, angle = 0) {
         shipTrailHistory.length = 0;
+        const nozzlePos = getShipNozzleWorldPos(x, y, z, angle);
         for (let i = 0; i < SHIP_TRAIL_SEGMENTS; i++) {
-            shipTrailHistory.push(new THREE.Vector3(x, y, z));
+            shipTrailHistory.push(nozzlePos.clone());
         }
         updateShipTrailGeometry();
     }
@@ -693,7 +711,7 @@
         for (let i = 0; i < SHIP_TRAIL_SEGMENTS; i++) {
             const pt = shipTrailHistory[i];
             const progress = 1 - i / (SHIP_TRAIL_SEGMENTS - 1);
-            const halfWidth = 0.55 * progress;
+            const halfWidth = 0.50 * progress;
 
             const radialLen = Math.hypot(pt.x, pt.z) || 1;
             const rx = (pt.x / radialLen) * halfWidth;
@@ -704,6 +722,13 @@
             posAttr.setXYZ(vIdx + 1, pt.x + rx, pt.y, pt.z + rz);
         }
         posAttr.needsUpdate = true;
+    }
+
+    // 機体を現在位置から正確な接線方向（進行方向）へ向けるヘルパー
+    function orientShipToTangent(x, y, z, angle) {
+        const tx = -Math.sin(angle);
+        const tz = Math.cos(angle);
+        playerGroup.lookAt(x + tx * 5.0, y, z + tz * 5.0);
     }
 
     // ==========================================
@@ -1009,6 +1034,7 @@
         isPointerDown = false;
         player.isBraking = false;
         brakeIndicator.classList.add('opacity-0');
+        brakeShieldGroup.visible = false;
         brakeRings.forEach(r => {
             r.mat.opacity = 0.0;
         });
@@ -1038,10 +1064,12 @@
         player.z = Math.sin(player.angle) * player.currentRadius;
         playerGroup.visible = true;
         shipTrailMesh.visible = true;
+        shieldMesh.visible = false;
         playerGroup.position.set(player.x, 0.8, player.z);
+        orientShipToTangent(player.x, 0.8, player.z, player.angle);
         shipBodyGroup.rotation.z = 0;
 
-        resetShipTrail(player.x, 0.8, player.z);
+        resetShipTrail(player.x, 0.8, player.z, player.angle);
 
         initEnemies();
         updateUIDisplay();
@@ -1075,6 +1103,7 @@
         shakeIntensity = 1.1;
         playerGroup.visible = false;
         shipTrailMesh.visible = false;
+        shieldMesh.visible = false;
 
         gameoverScreen.classList.remove('hidden');
         finalScoreText.innerText = Math.floor(score);
@@ -1111,6 +1140,7 @@
             if (isPointerDown && gameState === 'PLAYING') {
                 player.isBraking = true;
                 brakeIndicator.classList.remove('opacity-0');
+                brakeShieldGroup.visible = true;
                 sound.playBrake();
             }
         }, LONG_PRESS_THRESHOLD);
@@ -1228,16 +1258,15 @@
             player.x = Math.cos(player.angle) * ORBIT_RADII[1];
             player.z = Math.sin(player.angle) * ORBIT_RADII[1];
             playerGroup.position.set(player.x, 0.8, player.z);
-            const nextX = Math.cos(player.angle + 0.1) * ORBIT_RADII[1];
-            const nextZ = Math.sin(player.angle + 0.1) * ORBIT_RADII[1];
-            playerGroup.lookAt(nextX, 0.8, nextZ);
+            orientShipToTangent(player.x, 0.8, player.z, player.angle);
             shipBodyGroup.rotation.z = Math.sin(frameCount * 0.05) * 0.25;
 
             if (shipTrailHistory.length === 0) {
-                resetShipTrail(player.x, 0.8, player.z);
+                resetShipTrail(player.x, 0.8, player.z, player.angle);
             } else {
+                const nozzlePos = getShipNozzleWorldPos(player.x, 0.8, player.z, player.angle);
                 shipTrailHistory.pop();
-                shipTrailHistory.unshift(new THREE.Vector3(player.x, 0.8, player.z));
+                shipTrailHistory.unshift(nozzlePos);
                 updateShipTrailGeometry();
             }
         }
@@ -1299,18 +1328,14 @@
 
                 const hopY = player.isTransitioning ? 1.3 : 0.8;
                 playerGroup.position.set(player.x, hopY, player.z);
-
-                const lookAngle = player.angle + 0.1;
-                playerGroup.lookAt(
-                    Math.cos(lookAngle) * player.currentRadius,
-                    hopY,
-                    Math.sin(lookAngle) * player.currentRadius
-                );
+                orientShipToTangent(player.x, hopY, player.z, player.angle);
 
                 const targetRoll = THREE.MathUtils.clamp(-radialVelocity * 1.4, -0.95, 0.95);
                 shipBodyGroup.rotation.z += (targetRoll - shipBodyGroup.rotation.z) * 0.25;
 
+                // ブレーキ用三連シールドの表示・明滅制御
                 if (player.isBraking) {
+                    brakeShieldGroup.visible = true;
                     brakeRings.forEach((ringObj, idx) => {
                         const phase = frameCount * 0.26 - idx * 1.15;
                         const wave = (Math.sin(phase) + 1) * 0.5;
@@ -1319,16 +1344,21 @@
                         ringObj.mesh.scale.set(pulseScale, pulseScale, 1);
                     });
                 } else {
+                    let anyVisible = false;
                     brakeRings.forEach((ringObj) => {
-                        if (ringObj.mat.opacity > 0.01) {
+                        if (ringObj.mat.opacity > 0.02) {
                             ringObj.mat.opacity *= 0.7;
+                            anyVisible = true;
                         } else {
                             ringObj.mat.opacity = 0.0;
                         }
                     });
+                    brakeShieldGroup.visible = anyVisible;
                 }
 
+                // 無敵シールド表示（非発動時は visible = false）
                 if (player.isInvincible) {
+                    shieldMesh.visible = true;
                     hullMat.opacity = 0.45;
                     wingMat.opacity = 0.45;
                     if (isItemInvincible) {
@@ -1341,13 +1371,16 @@
                     }
                     shieldMesh.rotation.z += 0.22;
                 } else {
+                    shieldMesh.visible = false;
                     hullMat.opacity = 1.0;
                     wingMat.opacity = 0.95;
                     shieldMat.opacity = 0.0;
                 }
 
+                // スラスター後端からトレイルを発生させる
+                const nozzlePos = getShipNozzleWorldPos(player.x, hopY, player.z, player.angle);
                 shipTrailHistory.pop();
-                shipTrailHistory.unshift(new THREE.Vector3(player.x, hopY, player.z));
+                shipTrailHistory.unshift(nozzlePos);
                 updateShipTrailGeometry();
             }
 
